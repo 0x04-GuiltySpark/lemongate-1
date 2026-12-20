@@ -12,31 +12,16 @@ Set **`--listen-port 8443`** and include the public URL in LemonGate’s configu
 
 ## Configure LemonGate
 
-After upgrading LemonGate, open a shell as its service account:
+Run on the Lemonade server:
 
 ```bash
-sudo -H -u lemongate env \
-  XDG_RUNTIME_DIR="/run/user/$(id -u lemongate)" \
-  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u lemongate)/bus" \
-  bash -c 'cd "$HOME" && exec bash'
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash -s -- --configure
 ```
 
-Replace the example public URL, then run:
+Keep the primary URL and existing aliases, adding your proxy’s public URL (for example `https://ai.example.net`) to **Additional HTTPS URLs**. Set **HTTPS listen port** to `8443`, or your chosen internal port. Press Enter to retain credentials.
 
-```bash
-PUBLIC_ORIGIN=https://ai.example.net
-HTTPS_PORT=8443
-IMAGE=$(podman inspect --format '{{.Image}}' lemongate)
-systemctl --user stop lemongate &&
-  podman run --rm -it --network host -v lemongate-state:/state \
-    "$IMAGE" init --interactive --listen-port "$HTTPS_PORT" \
-    --alias "$PUBLIC_ORIGIN" &&
-  systemctl --user start lemongate
-```
-
-The public URL is added to your existing origins. Press Enter at the prompts to retain other settings and credentials. The state volume and CA are retained. Run `exit` to return to your normal account.
-
-Update native Lemonade’s `allowed_origins` with the complete list printed by setup, including the public URL, then restart `lemond`. See [Lemonade configuration](linux-server.md#3-keep-the-listener-local-and-allow-the-proxy-origin).
+The installer applies aliases to both LemonGate and native Lemonade, then restarts them. The CA and users are retained. You do not need to edit the container or Lemonade’s JSON file separately.
 
 For non-interactive or binary setup, `init` and `configure` both accept `--listen-port`. The saved setting is `listen_port`; `0` restores the original behaviour of listening on each public origin’s port. The override requires internal HTTPS. `configure --alias` replaces the alias list, so include all aliases you want to retain.
 

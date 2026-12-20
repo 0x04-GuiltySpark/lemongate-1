@@ -105,7 +105,23 @@ jobs:
             https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash
           ```
 
-          Existing settings, credentials and CA are retained. Optional vmagent setup forwards metrics with verified TLS and private credential files.
+          Existing settings, credentials and CA are retained. Normal upgrades also refresh configured metrics forwarding without prompting.
+
+          To review addresses, aliases, listener and credentials (Enter keeps saved values):
+
+          ```bash
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash -s -- --configure
+          ```
+
+          To set up or change optional vmagent metrics forwarding:
+
+          ```bash
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash -s -- --setup-metrics-forwarding
+          ```
+
+          Combine both with `sudo bash -s -- --configure --setup-metrics-forwarding`. Reconfiguration synchronises gateway aliases and API keys with native Lemonade while retaining CA trust.
 
           ### Pull and deploy the tagged image with Podman
 

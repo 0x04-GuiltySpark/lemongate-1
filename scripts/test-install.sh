@@ -13,13 +13,15 @@ cat >"$scratch/fixture-cli" <<'CLI'
 #!/usr/bin/env bash
 set -euo pipefail
 operation=$1; shift
-state= port=8443 admin= password= origin= aliases=()
+state= port=8443 listener=0 admin= password= origin= aliases=()
 while (($#)); do
  case $1 in
   --state) state=$2; shift 2 ;;
   --admin-key-file) admin=$2; shift 2 ;;
   --password-file) password=$2; shift 2 ;;
   --port) port=$2; shift 2 ;;
+  --listen-port) listener=$2; shift 2 ;;
+  --clear-aliases) aliases=(); shift ;;
   --origin) origin=$2; shift 2 ;;
   --alias) aliases+=("$2"); shift 2 ;;
   --managed-secrets) shift ;;
@@ -35,6 +37,13 @@ case $operation in
   alias_json=$(printf '%s\n' "${aliases[@]}" | jq -R . | jq -s .)
   jq -n --arg origin "${origin:-https://fixture:$port}" --arg admin "$state/credentials/admin" --argjson aliases "$alias_json" \
    '{origin:$origin,aliases:$aliases,admin_key_file:$admin,password_hash:"fixture-hash",tls:"internal",upstream:"http://127.0.0.1:13305"}' > "$state/config.json" ;;
+ configure)
+  alias_json=$(printf '%s\n' "${aliases[@]}" | jq -R 'select(length>0)' | jq -s .)
+  jq --arg origin "$origin" --argjson aliases "$alias_json" --argjson port "$listener" \
+    '.origin=$origin | .aliases=$aliases | .listen_port=$port' "$state/config.json" >"$state/updated"
+  mv "$state/updated" "$state/config.json"
+  if [[ -n $admin ]]; then cp "$admin" "$state/credentials/admin"; fi
+  if [[ -n $password ]]; then jq '.password_hash="replacement-hash"' "$state/config.json" >"$state/updated"; mv "$state/updated" "$state/config.json"; fi ;;
  origins) jq -r '[.origin]+(.aliases//[]) | join(",")' "$state/config.json" ;;
  export-ca) printf 'fixture-public-ca\n' ;;
  *) exit 3 ;;
@@ -63,7 +72,7 @@ fixture() {
     events=$fixture_root/events
     : >"$events"
     arch=amd64 package_manager=dnf method='' existing=false
-    monitoring_action=none
+    monitoring_action=none reconfigure=false setup_metrics=false state_changed=false
     success=false native_changed=false started_new=false gateway_stopped=false
     backup='' old_container='' stage=''
     mock_podman=true mock_package=true mock_unit=true mock_ready=true mock_bad_checksum=false mock_create_fail=false
@@ -271,7 +280,7 @@ podman() {
         local -a argv=("$@") cli_args=()
         local i state_flag=false
         for ((i = 0; i < ${#argv[@]}; i++)); do
-            if [[ ${argv[i]} == init || ${argv[i]} == origins ]]; then
+            if [[ ${argv[i]} == init || ${argv[i]} == origins || ${argv[i]} == configure ]]; then
                 cli_args=("${argv[@]:i}")
                 state_flag=true
                 break
@@ -449,8 +458,9 @@ case_native_rollback() (
 
 case_prompts() (
     fixture
+    reconfigure=true # A fresh install uses normal setup even with this flag.
     local_index=0
-    answers=("" 9443 short regular-key-fixture-12345 admin-key-fixture-12345 browser-password-fixture-12345 browser-password-fixture-12345 n y)
+    answers=("" 9443 short regular-key-fixture-12345 admin-key-fixture-12345 browser-password-fixture-12345 browser-password-fixture-12345 y)
     # A read fixture keeps prompt I/O separate from a piped installer body.
     # shellcheck disable=SC2317
     read() {
@@ -461,7 +471,7 @@ case_prompts() (
     }
     exec 3>/dev/null
     collect_settings
-    [[ $port == 9443 && $api_key == regular-key-fixture-12345 && $local_index == 9 ]]
+    [[ $port == 9443 && $api_key == regular-key-fixture-12345 && $local_index == 8 ]]
     if grep -q '^sudo ' "$events"; then exit 1; fi
     printf 'PASS prompts validate secrets before host changes\n'
 )
@@ -613,8 +623,9 @@ case_monitoring_prompts() (
     umask 077
     exec 3>/dev/null
     local_index=0
-    # shellcheck disable=SC2016 # Dollar sign is a literal password character.
-    answers=(y http://insecure.invalid https://receiver.test/api/v1/write 'metrics user' 'synthetic pass$word' '')
+    setup_metrics=true
+    # shellcheck disable=SC2016 # Literal password character.
+    answers=(http://insecure.invalid https://receiver.test/api/v1/write 'metrics user' 'synthetic pass$word' '')
     # shellcheck disable=SC2317 # Invoked indirectly by installer prompts.
     read() {
         local read_target=${!#}
@@ -624,7 +635,7 @@ case_monitoring_prompts() (
     }
     collect_monitoring_settings
     [[ $monitoring_action == configure && $metrics_cluster == default && $metrics_key == "$api_key" ]]
-    [[ $metrics_url == https://receiver.test/api/v1/write && $local_index == 6 ]]
+    [[ $metrics_url == https://receiver.test/api/v1/write && $local_index == 5 ]]
     mkdir -p "$work/generated"
     origins='https://fixture:9443,https://192.0.2.10:9443'
     metrics_upstream='http://[::1]:13305'
@@ -729,6 +740,11 @@ case_monitoring_reinstall() (
     if grep -q 'fixture validator detail\|fixture image digest\|fixture pull progress' "$work/reinstall-output"; then exit 1; fi
     [[ $(cat "$monitoring_dir/remote-password") == fixture-secret && $(cat "$monitoring_dir/api-key") == regular-metrics-key-fixture ]]
     [[ -e $fixture_root/mock-containers/lemongate-metrics && -e $fixture_root/metrics-running ]]
+    cmp "$fixture_root/metrics-queue" "$fixture_root/queue-before"
+    reconfigure=true
+    printf 'LEMONADE_API_KEY=rotated-metrics-key-fixture\n' >"$native_keys"
+    setup_monitoring >"$work/rotation-output" 2>&1
+    [[ $(cat "$monitoring_dir/api-key") == rotated-metrics-key-fixture ]]
     cmp "$fixture_root/metrics-queue" "$fixture_root/queue-before"
     if grep -q 'volume rm\|--force' "$events"; then exit 1; fi
     printf 'PASS metrics setup and reinstall retain credentials and persistent queue\n'
@@ -951,3 +967,162 @@ case_proxy_listener_upgrade() (
     printf 'PASS binary/Podman upgrade readiness preserves public authority on a separate listener\n'
 )
 case_proxy_listener_upgrade
+
+case_installer_options() (
+    fixture
+    parse_options --configure --setup-metrics-forwarding
+    [[ $reconfigure == true && $setup_metrics == true ]]
+    parse_options
+    [[ $reconfigure == false && $setup_metrics == false ]]
+    if (parse_options --confgiure) >"$work/bad-option" 2>&1; then exit 1; fi
+    grep -q 'Unknown option' "$work/bad-option"
+    bash "$root/install.sh" --help >"$work/help"
+    grep -q -- '--setup-metrics-forwarding' "$work/help"
+    printf 'PASS installer flags compose, reject typos and offer read-only help\n'
+)
+case_installer_options
+
+# Responses come from the same terminal descriptor as a curl-piped installer.
+# Keep output separate so prompt text cannot overwrite unread fixture responses.
+scripted_answers() {
+    local_index=0
+    # shellcheck disable=SC2317 # Called by sourced prompt functions.
+    read() {
+        if [[ ${2:-} != -u || ${3:-} != 3 ]]; then
+            builtin read -r "$@"
+            return
+        fi
+        local read_target=${!#}
+        ((local_index < ${#answers[@]})) || return 1
+        printf -v "$read_target" '%s' "${answers[local_index]}"
+        local_index=$((local_index + 1))
+    }
+    exec 3>"$work/prompts"
+}
+
+case_monitoring_opt_in() (
+    fixture
+    exec 3<>"$work/prompts"
+    collect_monitoring_settings
+    [[ $monitoring_action == none && ! -s $work/prompts ]]
+    mkdir -p "$monitoring_dir"
+    printf '{"url":"https://receiver.test/write","user":"receiver-user","cluster":"homelab"}\n' >"$monitoring_dir/settings.json"
+    printf 'retained-password' >"$monitoring_dir/remote-password"
+    collect_monitoring_settings
+    [[ $monitoring_action == keep && ! -s $work/prompts ]]
+    setup_metrics=true
+    answers=('' '' '' '')
+    scripted_answers
+    collect_monitoring_settings
+    [[ $monitoring_action == configure && $metrics_url == https://receiver.test/write && $metrics_user == receiver-user && $metrics_password == retained-password && $metrics_cluster == homelab ]]
+    printf 'PASS metrics wizard is explicit; normal upgrades keep settings without reading input\n'
+)
+case_monitoring_opt_in
+
+case_reconfigure_installation() (
+    local selected_method config_path
+    for selected_method in binary podman; do
+        fixture
+        method=$selected_method
+        stage_release
+        backup_installation
+        initialise_state
+        read_origins
+        configure_native
+        start_gateway
+        config_path=$base/state/config.json
+        if [[ $method == podman ]]; then config_path=$mock_state/config.json; fi
+        printf 'retained-private-ca' >"$(dirname "$config_path")/ca-key"
+        cp "$config_path" "$work/identity-before"
+        existing=true reconfigure=true
+        backup_installation
+        answers=('' '' '' '' '' '' y)
+        scripted_answers
+        reconfigure_state
+        read_origins
+        configure_native
+        jq -S 'del(.listen_port)' "$config_path" >"$work/identity-after"
+        jq -S 'del(.listen_port)' "$work/identity-before" >"$work/identity-expected"
+        cmp "$work/identity-expected" "$work/identity-after"
+        [[ $(cat "$(dirname "$config_path")/ca-key") == retained-private-ca ]]
+        [[ $(saved_native_key LEMONADE_API_KEY) == regular-key-fixture-12345 && $(saved_native_key LEMONADE_ADMIN_API_KEY) == admin-key-fixture-12345 ]]
+        # The native config retains unrelated settings/origins and drops removed
+        # gateway aliases, including when the public and listener ports differ.
+        jq '.allowed_origins += ",https://other.test:9443" | .max_loaded_models=1' "$native_config" >"$work/extra-native"
+        mv "$work/extra-native" "$native_config"
+        backup_installation
+        answers=('https://public.example.test' 'https://192.0.2.22:9555' 9555 '' '' '' y)
+        scripted_answers
+        reconfigure_state
+        read_origins
+        configure_native
+        [[ $origins == https://public.example.test,https://192.0.2.22:9555 && $listen_port == 9555 ]]
+        jq -e '.allowed_origins | split(",") | sort == ["https://192.0.2.22:9555","https://other.test:9443","https://public.example.test"]' "$native_config" >/dev/null
+        jq -e '.max_loaded_models == 1 and .host == "127.0.0.1"' "$native_config" >/dev/null
+        start_gateway
+        grep -q -- '--connect-to public.example.test:443:127.0.0.1:9555' "$events"
+        # Rotate all three secrets without resetting the CA or leaking their values.
+        backup_installation
+        answers=('' '-' '' replacement-regular-key-12345 replacement-admin-key-12345 replacement-browser-password replacement-browser-password y)
+        scripted_answers
+        reconfigure_state
+        read_origins
+        configure_native
+        [[ $origins == https://public.example.test ]]
+        [[ $(saved_native_key LEMONADE_API_KEY) == replacement-regular-key-12345 && $(saved_native_key LEMONADE_ADMIN_API_KEY) == replacement-admin-key-12345 ]]
+        [[ $(cat "$(dirname "$config_path")/credentials/admin") == replacement-admin-key-12345 ]]
+        [[ $(cat "$(dirname "$config_path")/ca-key") == retained-private-ca ]]
+        if grep -q 'replacement-regular-key\|replacement-admin-key\|replacement-browser-password' "$work/prompts" "$events"; then exit 1; fi
+        unset -f read
+    done
+    printf 'PASS binary/Podman reconfiguration keeps defaults/CA, synchronises aliases and rotates secrets privately\n'
+)
+case_reconfigure_installation
+
+case_reconfigure_cancel_and_failure() (
+    fixture
+    method=binary
+    stage_release
+    backup_installation
+    initialise_state
+    read_origins
+    configure_native
+    start_gateway
+    existing=true reconfigure=true
+    native_changed=false started_new=false state_changed=false
+    backup_installation
+    cp "$base/state/config.json" "$fixture_root/identity-before"
+    cp "$native_config" "$fixture_root/native-before"
+    answers=('https://new.test:9443' '' '' '' '' '' n)
+    scripted_answers
+    # A declined final confirmation must resume the unchanged installation.
+    if (
+        trap on_exit EXIT
+        reconfigure_state
+    ) >"$fixture_root/cancel" 2>&1; then exit 1; fi
+    cmp "$base/state/config.json" "$fixture_root/identity-before"
+    cmp "$native_config" "$fixture_root/native-before"
+    grep -q 'service --user start lemongate.service' "$events"
+    mkdir -p "$work"
+    answers=('https://new.test:9443' '' '' '' '' '' y)
+    scripted_answers
+    # Native failure restores native files; the changed gateway stays stopped
+    # with its pre-change state snapshot retained for explicit recovery.
+    mock_ready=false
+    set +e
+    (
+        set -e
+        trap on_exit EXIT
+        reconfigure_state
+        read_origins
+        configure_native
+    ) >"$fixture_root/failure" 2>&1
+    code=$?
+    set -e
+    [[ $code != 0 ]]
+    cmp "$native_config" "$fixture_root/native-before"
+    grep -q 'New gateway stopped' "$fixture_root/failure"
+    tar -tf "$backup/state.tar" | grep -q config.json
+    printf 'PASS cancelled configuration resumes unchanged state; failed native update retains safe recovery\n'
+)
+case_reconfigure_cancel_and_failure

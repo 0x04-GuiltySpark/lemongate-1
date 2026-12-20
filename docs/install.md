@@ -81,6 +81,17 @@ The green corner leaf opens Connect a harness, the API Console, logout and versi
 
 ## Reconfigure
 
+For an installer-managed Podman or binary installation, use the [guided configuration](upgrades.md#change-settings):
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash -s -- --configure
+```
+
+Enter keeps each saved value. This also updates native Lemonade’s allowed origins and changed API keys for you.
+
+### Manual alternative
+
 Back up [the state volume](upgrades.md#1-back-up) first.
 
 From your normal server account, open a terminal as `lemongate`. Skip this step if you are already in that account:

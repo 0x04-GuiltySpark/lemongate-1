@@ -8,7 +8,14 @@ The supplied configuration aligns with the node labels and remote-write setup in
 
 ## Guided setup
 
-Run the [installer](getting-started.md#2-run-the-guided-installer), answer **y** to metrics forwarding and enter:
+Run the installer with the metrics option:
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash -s -- --setup-metrics-forwarding
+```
+
+Enter the receiver settings below. On later runs with this flag, Enter keeps saved values; use `-` to remove basic authentication. Without the flag, upgrades retain these settings and refresh the existing collector without prompting.
 
 | Prompt | Value |
 | --- | --- |

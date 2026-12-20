@@ -13,6 +13,32 @@ It keeps your installation method, credentials, settings and CA, takes a private
 
 If an upgrade fails, use the backup path printed by the installer. Keep that backup and the failed state while investigating. Missing containers can be recreated by rerunning the installer if their saved state remains.
 
+## Change settings
+
+Run the installer with `--configure`:
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash -s -- --configure
+```
+
+It stages the latest release, takes a private backup, then shows the saved HTTPS URL, aliases and listener port. Press Enter to keep each value. API keys and the browser password stay hidden; Enter keeps them too. Enter `-` to clear additional aliases.
+
+LemonGate and native Lemonade’s `allowed_origins` are updated together. Removing a gateway alias removes that origin from Lemonade; unrelated allowed origins are kept. Changing an API key updates native Lemonade too. Users and CA trust are retained. Allow a new listener port through your firewall, and update clients if their URL or regular API key changes.
+
+For a reverse proxy, include its public HTTPS URL among the aliases and set **HTTPS listen port** to LemonGate’s internal port, such as `8443`. See [HTTPS reverse proxies](reverse-proxy.md).
+
+## Metrics options
+
+Normal upgrades refresh an existing vmagent collector with its saved settings and queue, without asking metrics questions. To add forwarding or change its settings:
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash -s -- --setup-metrics-forwarding
+```
+
+Both options can be combined: `sudo bash -s -- --configure --setup-metrics-forwarding`. On a fresh installation, `--configure` uses the normal setup prompts. See [monitoring](monitoring.md) for receiver settings.
+
 ## Manual Podman upgrade
 
 The steps below use the default `lemongate-state` volume. Keep your actual volume and any external secret mounts if they differ.

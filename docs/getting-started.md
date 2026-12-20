@@ -17,7 +17,7 @@ curl -fsSL --proto '=https' --tlsv1.2 \
   https://raw.githubusercontent.com/Streaming-Tech/lemongate/master/install.sh | sudo bash
 ```
 
-Choose your hostname, HTTPS port, two different API keys and a separate browser password. The installer creates the `lemongate` service account, prefers rootless Podman and falls back to a binary bundle. It configures native Lemonade, startup at boot and optional metrics forwarding.
+Choose your hostname, HTTPS port, two different API keys and a separate browser password. The installer creates the `lemongate` service account, prefers rootless Podman and falls back to a binary bundle. It configures native Lemonade and startup at boot. Add [metrics forwarding](monitoring.md#guided-setup) with `--setup-metrics-forwarding`.
 
 Keep these credentials in your password manager:
 
@@ -38,6 +38,6 @@ Hostname aliases need [LAN DNS or Avahi](networking.md); direct IP access needs 
 
 ## Upgrade or reconfigure
 
-Rerun the same installer command to upgrade or reinstall. It retains your installation method, settings, credentials and CA. To change passwords or addresses, follow [reconfiguration](install.md#reconfigure).
+Rerun the same installer command to upgrade or reinstall. It retains your installation method, settings, credentials and CA. Add `-s -- --configure` after `sudo bash` to review addresses, aliases and credentials with saved defaults. [Installer options](upgrades.md#change-settings) include examples.
 
 Prefer to do each step yourself? Start with [manual installation](install.md). For failures, see [troubleshooting](troubleshooting.md).

@@ -23,7 +23,7 @@ Requires native Linux, systemd and sudo/root access. The installer creates a `le
 
 **Rerun the same command to upgrade**, keeping your settings, credentials and CA. [Allow the HTTPS port](docs/troubleshooting.md#open-the-https-port), then use the browser’s green corner leaf → **Connect a harness** to [download the CA and configure your client](docs/trust.md).
 
-To change passwords or addresses, use [reconfiguration](docs/install.md#reconfigure); rerunning the installer keeps those settings.
+Add `-s -- --configure` after `sudo bash` to change addresses, aliases or credentials. Add `-s -- --setup-metrics-forwarding` to set up or change metrics forwarding. See [installer options and examples](docs/upgrades.md#change-settings).
 
 ## API Console
 

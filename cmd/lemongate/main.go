@@ -142,6 +142,13 @@ func run(args []string) error {
 		var aliases originsFlag
 		fs.Var(&aliases, "alias", "replacement additional HTTPS origin (repeatable)")
 		clear := fs.Bool("clear-aliases", false, "remove all additional origins")
+		adminFile := fs.String("admin-key-file", "", "replace the managed Lemonade admin key from a private file")
+		passwordFile := fs.String("password-file", "", "replace the browser password from a private file")
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		authcrunch := fs.String("authcrunch", filepath.Join(filepath.Dir(executable), "authcrunch"), "bundled AuthCrunch executable for password hashing")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -176,13 +183,17 @@ func run(args []string) error {
 		if !*auto && *clear && len(aliases) != 0 {
 			return errors.New("use --alias or --clear-aliases, not both")
 		}
-		if *origin == "" && len(aliases) == 0 && !*clear && listener == nil {
-			return errors.New("configure requires --origin, --alias, --clear-aliases or --listen-port")
+		if *origin == "" && len(aliases) == 0 && !*clear && listener == nil && *adminFile == "" && *passwordFile == "" {
+			return errors.New("configure requires an origin, listener or credential option")
 		}
-		if err := app.ConfigureOrigins(*state, *origin, []string(aliases), *clear || len(aliases) > 0, listener); err != nil {
+		if *adminFile != "" || *passwordFile != "" {
+			if err := configureCredentials(*state, *origin, []string(aliases), *clear || len(aliases) > 0, listener, *adminFile, *passwordFile, *authcrunch); err != nil {
+				return err
+			}
+		} else if err := app.ConfigureOrigins(*state, *origin, []string(aliases), *clear || len(aliases) > 0, listener); err != nil {
 			return err
 		}
-		fmt.Println("Updated LemonGate origins. Restart LemonGate and update native Lemonade's allowed_origins to match.")
+		fmt.Println("Updated LemonGate configuration. Restart LemonGate and update native Lemonade's allowed_origins to match.")
 		updated, err := app.Load(*state)
 		if err != nil {
 			return fmt.Errorf("origins saved but readback failed: %w", err)

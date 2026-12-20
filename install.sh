@@ -6,6 +6,34 @@ REPOSITORY=Streaming-Tech/lemongate
 IMAGE_NAME=ghcr.io/streaming-tech/lemongate
 NATIVE_GUIDE=https://lemonade-server.ai/docs/guide/install/linux/
 
+usage() {
+    cat <<'HELP'
+Usage: sudo bash install.sh [--configure] [--setup-metrics-forwarding]
+
+No flags                  Install, or upgrade with saved settings.
+--configure               Review addresses, aliases, listener and credentials.
+                          Enter keeps each saved value; secrets stay hidden.
+--setup-metrics-forwarding Set up or change optional vmagent forwarding.
+--help                    Show this help without changing the host.
+HELP
+}
+
+parse_options() {
+    reconfigure=false setup_metrics=false
+    while (($#)); do
+        case $1 in
+        --configure) reconfigure=true ;;
+        --setup-metrics-forwarding) setup_metrics=true ;;
+        --help | -h)
+            usage
+            return 1
+            ;;
+        *) fail "Unknown option: $1. Use --help for installer options." ;;
+        esac
+        shift
+    done
+}
+
 emphasise() {
     local style=$1
     shift
@@ -173,7 +201,10 @@ prepare_subids() {
 collect_settings() {
     if "$existing"; then
         message 'LemonGate upgrade'
-        printf 'Existing %s installation. Credentials, state and CA will be kept.\n' "$method"
+        printf 'Existing %s installation. State and CA will be kept.\n' "$method"
+        if [[ ${reconfigure:-false} == true ]]; then
+            printf 'After backup, review current settings. Press Enter to keep each value.\n'
+        else printf 'Credentials and settings will be kept.\n'; fi
     else
         message 'LemonGate setup'
         api_key='' admin_key='' browser_password='' confirmation=''
@@ -205,7 +236,7 @@ collect_settings() {
     fi
     collect_monitoring_settings
     printf 'Continue? [y/N]: ' >&3
-    IFS= read -r -u 3 answer
+    IFS= read -r -u 3 answer || fail 'Input ended; nothing was installed.'
     [[ $answer == y || $answer == Y ]] || fail 'Cancelled; nothing was installed.'
 }
 
@@ -394,6 +425,133 @@ initialise_state() {
     unset browser_password
 }
 
+# ---- Guided changes to a stopped, backed-up installation ----
+prompt_default() {
+    local label=$1 current=$2 reply
+    printf '%s [%s]: ' "$label" "$current" >&3
+    IFS= read -r -u 3 reply || fail 'Input ended; configuration was not saved.'
+    printf -v "$3" '%s' "${reply:-$current}"
+}
+
+saved_native_key() {
+    # EnvironmentFile is data, never shell code. This is the installer's format.
+    if [[ -f $native_keys ]]; then
+        awk -v key="$1" 'index($0,key "=")==1 {value=substr($0,length(key)+2)} END {print value}' "$native_keys"
+    fi
+}
+
+prompt_existing_key() {
+    local label=$1 current=$2 reply
+    while true; do
+        if [[ -n $current ]]; then
+            printf '%s [configured; Enter to keep]: ' "$label" >&3
+        else printf '%s: ' "$label" >&3; fi
+        IFS= read -rs -u 3 reply || fail 'Input ended; configuration was not saved.'
+        printf '\n' >&3
+        reply=${reply:-$current}
+        if [[ $reply =~ ^[A-Za-z0-9._~+/=-]{16,72}$ ]]; then
+            printf -v "$3" '%s' "$reply"
+            return
+        fi
+        printf 'Use 16–72 characters: letters, digits or . _ ~ + / = - (no spaces).\n' >&3
+    done
+}
+
+reconfigure_state() {
+    local saved=$work/gateway-config.json current_aliases alias value previous_admin
+    if [[ $method == binary ]]; then cp "$base/state/config.json" "$saved"; fi
+    [[ $(jq -r .upstream "$saved") == http://127.0.0.1:13305 ]] || fail 'Custom Lemonade upstream; use the manual configuration guide.'
+    old_origins=$(jq -er '[.origin] + (.aliases // []) | join(",")' "$saved")
+    message 'Review configuration'
+    printf 'Enter keeps a saved value. Use - to remove all additional aliases.\n' >&3
+    prompt_default 'Primary HTTPS URL (include its public port)' "$(jq -er .origin "$saved")" configured_origin
+    current_aliases=$(jq -r '(.aliases // []) | join(",")' "$saved")
+    prompt_default 'Additional HTTPS URLs (comma-separated)' "$current_aliases" configured_aliases
+    while true; do
+        prompt_default 'HTTPS listen port (0 uses each URL port)' "$(jq -r '.listen_port // 0' "$saved")" listen_port
+        if [[ $listen_port == 0 ]] || { [[ $listen_port =~ ^[0-9]{4,5}$ ]] && ((10#$listen_port >= 1024 && 10#$listen_port <= 65535)); }; then break; fi
+        printf 'Use 0, or an unprivileged port from 1024 to 65535.\n' >&3
+    done
+    listen_port=$((10#$listen_port))
+    while true; do
+        prompt_existing_key LEMONADE_API_KEY "$(saved_native_key LEMONADE_API_KEY)" api_key
+        previous_admin=$(saved_native_key LEMONADE_ADMIN_API_KEY)
+        prompt_existing_key LEMONADE_ADMIN_API_KEY "$previous_admin" admin_key
+        [[ $api_key != "$admin_key" ]] && break
+        printf 'The regular and administrator keys must differ.\n' >&3
+    done
+    browser_password=''
+    while true; do
+        printf 'Browser password [configured; Enter to keep]: ' >&3
+        IFS= read -rs -u 3 browser_password || fail 'Input ended; configuration was not saved.'
+        printf '\n' >&3
+        [[ -z $browser_password ]] && break
+        if [[ ${#browser_password} -ge 16 && ${#browser_password} -le 72 && $browser_password != *[[:cntrl:]]* && $browser_password != [[:space:]]* && $browser_password != *[[:space:]] && $browser_password != "$api_key" && $browser_password != "$admin_key" ]]; then
+            printf 'Confirm browser password: ' >&3
+            IFS= read -rs -u 3 confirmation || fail 'Input ended; configuration was not saved.'
+            printf '\n' >&3
+            [[ $browser_password == "$confirmation" ]] && break
+        fi
+        printf 'Use a separate 16–72 byte password and matching confirmation.\n' >&3
+    done
+    unset confirmation
+    printf 'Save these settings in LemonGate and native Lemonade? [y/N]: ' >&3
+    IFS= read -r -u 3 answer || fail 'Input ended; configuration was not saved.'
+    [[ $answer == y || $answer == Y ]] || fail 'Cancelled; configuration was not saved.'
+
+    local -a args=(configure --origin "$configured_origin" --listen-port "$listen_port") configure_mounts=()
+    if [[ -n $configured_aliases && $configured_aliases != - ]]; then
+        local -a aliases
+        IFS=, read -r -a aliases <<<"$configured_aliases"
+        for alias in "${aliases[@]}"; do
+            # Trim surrounding whitespace without interpreting shell syntax.
+            value=${alias#"${alias%%[![:space:]]*}"}
+            value=${value%"${value##*[![:space:]]}"}
+            [[ -n $value ]] || fail 'An alias is empty; use complete HTTPS URLs.'
+            args+=(--alias "$value")
+        done
+    else args+=(--clear-aliases); fi
+    if [[ $admin_key != "$previous_admin" || -n $browser_password ]]; then
+        setup=$(as_account lemongate "$gateway_home" mktemp -d "$gateway_home/.setup.XXXXXXXX")
+        if [[ $admin_key != "$previous_admin" ]]; then
+            # shellcheck disable=SC2016
+            printf '%s' "$admin_key" | as_account lemongate "$gateway_home" sh -c 'umask 077; cat > "$1"' sh "$setup/admin-key"
+            if [[ $method == podman ]]; then
+                args+=(--admin-key-file /setup/admin-key)
+            else args+=(--admin-key-file "$setup/admin-key"); fi
+        fi
+        if [[ -n $browser_password ]]; then
+            # shellcheck disable=SC2016
+            printf '%s' "$browser_password" | as_account lemongate "$gateway_home" sh -c 'umask 077; cat > "$1"' sh "$setup/browser-password"
+            if [[ $method == podman ]]; then
+                args+=(--password-file /setup/browser-password)
+            else args+=(--password-file "$setup/browser-password"); fi
+        fi
+    fi
+    # A failed write may already have changed state. Do not restart the previous
+    # gateway against it; the stopped-state snapshot is the recovery boundary.
+    state_changed=true
+    if [[ $method == podman ]]; then
+        prepare_container_replacement
+        configure_mounts=("${create_args[@]:5}")
+        if [[ -n $setup ]]; then configure_mounts+=(-v "$setup:/setup:ro,Z"); fi
+        gateway_podman run --rm --network host "${configure_mounts[@]}" "$image" "${args[@]}" >/dev/null
+        # Read back the actual normalised configuration, including changed ports.
+        gateway_podman run --rm --network host "${create_args[@]:5}" "$image" origins >"$work/updated-origins"
+        origins=$(cat "$work/updated-origins")
+        jq --arg origins "$origins" --argjson port "$listen_port" \
+            '($origins | split(",")) as $urls | .origin=$urls[0] | .aliases=$urls[1:] | .listen_port=$port' "$saved" >"$work/updated-config.json"
+        mv "$work/updated-config.json" "$saved"
+    else
+        as_account lemongate "$gateway_home" "$release_path/bin/lemongate" "${args[@]}" --state "$base/state" >/dev/null
+    fi
+    if [[ -n $setup ]]; then
+        rm -rf -- "$setup"
+        setup=''
+    fi
+    unset browser_password
+}
+
 read_origins() {
     listen_port=0
     if [[ $method == podman ]]; then
@@ -423,8 +581,6 @@ configure_native() {
     local path name
     root_do systemctl is-active --quiet lemond.service && native_was_running=true || native_was_running=false
     root_do systemctl is-enabled --quiet lemond.service && native_was_enabled=true || native_was_enabled=false
-    native_changed=true
-    root_do systemctl stop lemond.service
     for name in config keys dropin; do
         case $name in config) path=$native_config ;; keys) path=$native_keys ;; dropin) path=$native_dropin ;; esac
         root_do test ! -L "$path" || fail "Refusing native configuration symlink: $path"
@@ -433,9 +589,15 @@ configure_native() {
             root_do cp -p -- "$path" "$backup/native-$name"
         else touch "$backup/no-native-$name"; fi
     done
+    native_changed=true
+    root_do systemctl stop lemond.service
     if root_do test -e "$native_config"; then root_do cat "$native_config" | jq . >"$work/native.json"; else printf '{}\n' >"$work/native.json"; fi
     jq -e 'type == "object" and ((.allowed_origins // "") | type == "string")' "$work/native.json" >/dev/null || fail 'Native config must be a JSON object with string allowed_origins.'
-    jq --arg origins "$origins" '. + {host:"127.0.0.1",port:13305,allowed_origins:([((.allowed_origins // "") | split(",")[] | select(length > 0 and . != "*")),($origins | split(",")[])] | unique | join(","))}' "$work/native.json" >"$work/native-updated.json"
+    jq --arg origins "$origins" --arg previous "${old_origins:-}" '
+        ($previous | split(",")) as $old |
+        . + {host:"127.0.0.1",port:13305,allowed_origins:([
+            ((.allowed_origins // "") | split(",")[] | select(length > 0 and . != "*") | select(. as $url | $old | index($url) | not)),
+            ($origins | split(",")[])] | unique | join(","))}' "$work/native.json" >"$work/native-updated.json"
     if root_do test -e "$native_keys"; then root_do cat "$native_keys" | awk '{print}' >"$work/old-keys"; else : >"$work/old-keys"; fi
     awk '!/^[[:space:]]*(LEMONADE_API_KEY|LEMONADE_ADMIN_API_KEY|LEMONADE_ALLOWED_ORIGINS)[[:space:]]*=/' "$work/old-keys" >"$work/native-keys"
     printf '\nLEMONADE_API_KEY=%s\nLEMONADE_ADMIN_API_KEY=%s\n' "$api_key" "$admin_key" >>"$work/native-keys"
@@ -607,34 +769,33 @@ EOF
 collect_monitoring_settings() {
     monitoring_action=none
     monitoring_dir=$base/monitoring
-    if [[ -f $monitoring_dir/settings.json ]]; then
-        monitoring_action=keep
-        printf 'Metrics forwarding is configured. Change its settings? [y/N]: ' >&3
-    else
-        printf 'Set up Prometheus metrics forwarding with vmagent? [y/N]: ' >&3
-    fi
-    IFS= read -r -u 3 answer || fail 'Input ended; nothing was installed.'
-    [[ $answer == y || $answer == Y ]] || return 0
+    if [[ -f $monitoring_dir/settings.json ]]; then monitoring_action=keep; fi
+    [[ ${setup_metrics:-false} == true ]] || return 0
     monitoring_action=configure
+    local current_url='' current_user='' current_cluster=default current_password=''
+    if [[ -f $monitoring_dir/settings.json ]]; then
+        current_url=$(jq -er .url "$monitoring_dir/settings.json")
+        current_user=$(jq -r .user "$monitoring_dir/settings.json")
+        current_cluster=$(jq -r .cluster "$monitoring_dir/settings.json")
+        current_password=$(cat "$monitoring_dir/remote-password")
+    fi
     while true; do
-        printf 'METRICS_REMOTE_WRITE_URL (https://...): ' >&3
-        IFS= read -r -u 3 metrics_url || fail 'Input ended.'
+        prompt_default 'METRICS_REMOTE_WRITE_URL (https://...)' "$current_url" metrics_url
         if [[ $metrics_url =~ ^https://[^/@[:space:]]+(/[^[:space:]]*)?$ && $metrics_url != *[[:cntrl:]]* && $metrics_url != *,* && $metrics_url != *\#* ]]; then break; fi
         printf 'Use an HTTPS URL without embedded credentials, commas or fragments.\n' >&3
     done
-    printf 'METRICS_REMOTE_WRITE_BASIC_AUTH_USER (Enter for no basic auth): ' >&3
-    IFS= read -r -u 3 metrics_user || fail 'Input ended.'
+    prompt_default 'METRICS_REMOTE_WRITE_BASIC_AUTH_USER (- for no basic auth)' "$current_user" metrics_user
+    [[ $metrics_user != - ]] || metrics_user=''
     [[ $metrics_user != *[[:cntrl:]]* && $metrics_user != *,* ]] || fail 'Invalid remote-write username.'
     metrics_password=''
     if [[ -n $metrics_user ]]; then
-        printf 'METRICS_REMOTE_WRITE_BASIC_AUTH_PASS: ' >&3
+        printf 'METRICS_REMOTE_WRITE_BASIC_AUTH_PASS (Enter keeps saved password for same user): ' >&3
         IFS= read -rs -u 3 metrics_password || fail 'Input ended.'
         printf '\n' >&3
+        if [[ -z $metrics_password && $metrics_user == "$current_user" ]]; then metrics_password=$current_password; fi
         [[ -n $metrics_password && $metrics_password != *[[:cntrl:]]* && $metrics_password != [[:space:]]* && $metrics_password != *[[:space:]] ]] || fail 'Use a non-empty password on one line, without surrounding whitespace.'
     fi
-    printf 'NODE_CLUSTER [default]: ' >&3
-    IFS= read -r -u 3 metrics_cluster || fail 'Input ended.'
-    metrics_cluster=${metrics_cluster:-default}
+    prompt_default NODE_CLUSTER "$current_cluster" metrics_cluster
     [[ $metrics_cluster != *[[:cntrl:]]* ]] || fail 'Invalid cluster label.'
     # Read only the installer's literal key format; never execute EnvironmentFile.
     metrics_key=${api_key:-}
@@ -757,6 +918,7 @@ setup_monitoring() (
         metrics_key=$(as_account lemongate "$gateway_home" cat "$monitoring_dir/api-key")
         metrics_password=$(as_account lemongate "$gateway_home" cat "$monitoring_dir/remote-password")
     fi
+    if [[ ${reconfigure:-false} == true ]]; then metrics_key=$(saved_native_key LEMONADE_API_KEY); fi
     # The collector is on this host: avoid the LAN gateway and its anonymous probes.
     if [[ $method == podman ]]; then
         gateway_podman cp lemongate:/state/config.json - | tar -xO >"$work/monitoring-gateway.json"
@@ -924,7 +1086,7 @@ on_exit() {
         fi
         # Do not run an old binary against possibly changed state. Preserve both
         # containers/bundles and the stopped-state snapshot for explicit recovery.
-        if [[ ${started_new:-false} == true ]]; then
+        if [[ ${started_new:-false} == true || ${state_changed:-false} == true ]]; then
             gateway_systemctl disable --now lemongate.service || true
             printf 'New gateway stopped. Use docs/upgrades.md to recover from the snapshot; state was not deleted.\n' >&2
         elif [[ ${gateway_stopped:-false} == true ]]; then
@@ -950,7 +1112,7 @@ on_exit() {
 }
 
 main() {
-    [[ $# == 0 ]] || fail 'No arguments are needed. Rerun to upgrade; use interactive init to change configuration (docs/install.md).'
+    parse_options "$@" || return 0
     export LC_ALL=C
     set +x
     set +a
@@ -964,7 +1126,7 @@ main() {
     exec 9>"${backup_root%/backups}/install.lock"
     flock -n 9 || fail 'Another installer is running.'
     work=$(mktemp -d "${backup_root%/backups}/.install.XXXXXXXX")
-    success=false native_changed=false started_new=false gateway_stopped=false backup='' old_container='' stage='' setup=''
+    success=false native_changed=false started_new=false state_changed=false gateway_stopped=false old_origins='' backup='' old_container='' stage='' setup=''
     trap on_exit EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
@@ -980,9 +1142,11 @@ main() {
         initialise_state
         # The pending marker blocks upgrades until first-time native setup passes.
         printf '%s\n' "$method" >"$config_home/install-method"
+    elif "$reconfigure"; then
+        reconfigure_state
     fi
     read_origins
-    if ! "$existing"; then configure_native; fi
+    if ! "$existing" || "$reconfigure"; then configure_native; fi
     start_gateway
     finish_install
     postinstall_cleanup

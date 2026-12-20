@@ -394,6 +394,43 @@ def check_setup(binaries):
             assert users_path.read_bytes() == before_restart, (
                 "unchanged restart rewrote the identity database"
             )
+            # The installer's non-interactive credential path must take effect
+            # in AuthCrunch, without replacing the CA or unrelated local users.
+            admin_file, password_file = root / "updated-admin", root / "updated-password"
+            admin_file.write_text(admin)
+            password_file.write_text(password)
+            for path in (admin_file, password_file):
+                path.chmod(0o600)
+            subprocess.run(
+                [
+                    binaries[0],
+                    "configure",
+                    "--state", str(state),
+                    "--admin-key-file", str(admin_file),
+                    "--password-file", str(password_file),
+                    "--authcrunch", binaries[2],
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                timeout=40,
+            )
+            current_admin = admin
+            with portal(binaries, state, new_origin) as context:
+                assert not login(context, new_origin, new_password)[1], (
+                    "file-based rotation retained the previous password"
+                )
+                opener, admitted = login(context, new_origin, password)
+                assert admitted, "file-based replacement password did not authenticate"
+                assert request(opener, new_origin, "/v1/models")[0] == 200
+                assert seen[-1] == "Bearer " + admin
+            assert (state / "signing-key").read_bytes() == identity
+            assert (state / "data/caddy/pki/authorities/local/root.crt").read_bytes() == ca
+            file_rotated = json.loads(users_path.read_text())
+            assert next(
+                user for user in file_rotated["users"]
+                if user["username"] == "fixture-retained-user"
+            ) == retained
+            current_admin = new_admin
             legacy_state = root / "legacy-state"
             legacy_admin_file, legacy_password_file = (
                 root / "legacy-admin",
