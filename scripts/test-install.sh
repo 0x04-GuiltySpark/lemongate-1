@@ -186,6 +186,7 @@ sudo() {
     esac
 }
 curl() {
+    printf 'curl %s\n' "$*" >>"$events"
     local url='' output='' config=false arg
     while (($#)); do
         arg=$1
@@ -928,3 +929,25 @@ case_missing_saved_state() (
     printf 'PASS missing state/config fails clearly without creating credentials or CA\n'
 )
 case_missing_saved_state
+
+case_proxy_listener_upgrade() (
+    local selected_method config_path
+    for selected_method in binary podman; do
+        fixture
+        method=$selected_method
+        stage_release
+        backup_installation
+        initialise_state
+        config_path=$base/state/config.json
+        if [[ $method == podman ]]; then config_path=$mock_state/config.json; fi
+        jq '.origin="https://gateway.example.test" | .listen_port=9443' "$config_path" >"$work/listener-config"
+        mv "$work/listener-config" "$config_path"
+        existing=true
+        backup_installation
+        read_origins
+        start_gateway
+        grep -q -- '--connect-to gateway.example.test:443:127.0.0.1:9443' "$events"
+    done
+    printf 'PASS binary/Podman upgrade readiness preserves public authority on a separate listener\n'
+)
+case_proxy_listener_upgrade

@@ -45,7 +45,8 @@ func run(args []string) error {
 		}
 		authcrunch := fs.String("authcrunch", filepath.Join(filepath.Dir(executable), "authcrunch"), "bundled AuthCrunch executable for password hashing")
 		port := fs.Int("port", 8443, "public HTTPS port when --origin is omitted")
-		fs.StringVar(&c.Origin, "origin", "", "primary public HTTPS origin, including the listen port")
+		fs.StringVar(&c.Origin, "origin", "", "primary public HTTPS origin")
+		fs.IntVar(&c.ListenPort, "listen-port", 0, "internal HTTPS listen port (0 uses public origin ports)")
 		fs.Var((*originsFlag)(&c.Aliases), "alias", "additional public HTTPS origin (repeatable)")
 		fs.StringVar(&c.Upstream, "upstream", "http://127.0.0.1:13305", "loopback Lemonade origin")
 		fs.StringVar(&c.AdminKeyFile, "admin-key-file", "", "Lemonade admin key file")
@@ -125,6 +126,9 @@ func run(args []string) error {
 		}
 		fmt.Println("Initialised LemonGate. Keep the state directory and secret files private.")
 		fmt.Println("Browser login username:", c.Username)
+		if c.ListenPort != 0 {
+			fmt.Println("HTTPS listen port:", c.ListenPort)
+		}
 		for _, value := range c.Origins() {
 			fmt.Println("HTTPS address:", value)
 		}
@@ -133,13 +137,20 @@ func run(args []string) error {
 	case "configure":
 		auto := fs.Bool("auto", false, "discover hostname and optional default-interface IPv4, replacing origins")
 		port := fs.Int("port", 8443, "HTTPS port for --auto discovery")
-		origin := fs.String("origin", "", "primary public HTTPS origin, including the listen port")
+		origin := fs.String("origin", "", "primary public HTTPS origin")
+		listenPort := fs.Int("listen-port", 0, "internal HTTPS listen port (0 restores public origin ports)")
 		var aliases originsFlag
 		fs.Var(&aliases, "alias", "replacement additional HTTPS origin (repeatable)")
 		clear := fs.Bool("clear-aliases", false, "remove all additional origins")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
+		var listener *int
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "listen-port" {
+				listener = listenPort
+			}
+		})
 		if *auto {
 			if *origin != "" || *clear || len(aliases) > 0 {
 				return errors.New("use --auto or explicit origin/alias options, not both")
@@ -165,10 +176,10 @@ func run(args []string) error {
 		if !*auto && *clear && len(aliases) != 0 {
 			return errors.New("use --alias or --clear-aliases, not both")
 		}
-		if *origin == "" && len(aliases) == 0 && !*clear {
-			return errors.New("configure requires --origin, --alias or --clear-aliases")
+		if *origin == "" && len(aliases) == 0 && !*clear && listener == nil {
+			return errors.New("configure requires --origin, --alias, --clear-aliases or --listen-port")
 		}
-		if err := app.ConfigureOrigins(*state, *origin, []string(aliases), *clear || len(aliases) > 0); err != nil {
+		if err := app.ConfigureOrigins(*state, *origin, []string(aliases), *clear || len(aliases) > 0, listener); err != nil {
 			return err
 		}
 		fmt.Println("Updated LemonGate origins. Restart LemonGate and update native Lemonade's allowed_origins to match.")
@@ -178,6 +189,9 @@ func run(args []string) error {
 		}
 		for _, value := range updated.Origins() {
 			fmt.Println("HTTPS address:", value)
+		}
+		if updated.ListenPort != 0 {
+			fmt.Println("HTTPS listen port:", updated.ListenPort)
 		}
 		fmt.Println("Lemonade allowed_origins:", strings.Join(updated.Origins(), ","))
 		return nil

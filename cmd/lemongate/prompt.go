@@ -44,6 +44,9 @@ func mergeSetupConfig(c, requested app.Config, existing bool, port int, provided
 	if provided["username"] && requested.Username != c.Username {
 		return c, errors.New("setup cannot rename an existing browser user")
 	}
+	if provided["listen-port"] {
+		c.ListenPort = requested.ListenPort
+	}
 	if provided["origin"] {
 		c.Origin = requested.Origin
 	}
@@ -213,6 +216,9 @@ func setupInteractive(ctx context.Context, state string, requested app.Config, p
 		if err != nil {
 			return err
 		}
+	}
+	if c.ListenPort != 0 {
+		fmt.Fprintf(out, "HTTPS listen port: %d\n", c.ListenPort)
 	}
 	fmt.Fprintln(out, "The following HTTPS addresses will be saved:")
 	for _, v := range c.Origins() {

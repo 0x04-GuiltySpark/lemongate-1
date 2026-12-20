@@ -22,7 +22,7 @@ func TestConfigureOriginsPreservesIdentityAndRejectsRunningState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err = ConfigureOrigins(state, "https://minerva:9443", []string{"https://192.0.2.10:9443"}, true); err != nil {
+	if err = ConfigureOrigins(state, "https://minerva:9443", []string{"https://192.0.2.10:9443"}, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(state)
@@ -40,7 +40,7 @@ func TestConfigureOriginsPreservesIdentityAndRejectsRunningState(t *testing.T) {
 		}
 	}
 	before, _ := os.ReadFile(filepath.Join(state, "config.json"))
-	if err = ConfigureOrigins(state, "http://unsafe.example", nil, false); err == nil {
+	if err = ConfigureOrigins(state, "http://unsafe.example", nil, false, nil); err == nil {
 		t.Fatal("invalid origin accepted")
 	}
 	after, _ = os.ReadFile(filepath.Join(state, "config.json"))
@@ -60,7 +60,7 @@ func TestConfigureOriginsPreservesIdentityAndRejectsRunningState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	if err = ConfigureOrigins(state, "https://other:9443", nil, false); err == nil {
+	if err = ConfigureOrigins(state, "https://other:9443", nil, false, nil); err == nil {
 		t.Fatal("changed running configuration")
 	}
 	after, _ = os.ReadFile(filepath.Join(state, "config.json"))
@@ -76,14 +76,14 @@ func TestConfigureOriginsRetainsOrClearsAliases(t *testing.T) {
 	if err := Init(state, c); err != nil {
 		t.Fatal(err)
 	}
-	if err := ConfigureOrigins(state, "https://minerva:9443", nil, false); err != nil {
+	if err := ConfigureOrigins(state, "https://minerva:9443", nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Load(state)
 	if err != nil || len(got.Aliases) != 1 {
 		t.Fatal("omitting aliases removed them", err)
 	}
-	if err := ConfigureOrigins(state, "", nil, true); err != nil {
+	if err := ConfigureOrigins(state, "", nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err = Load(state)

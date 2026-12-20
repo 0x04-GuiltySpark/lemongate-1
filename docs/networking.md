@@ -94,3 +94,7 @@ exit
 ```
 
 This replaces the alias list; include any other names you want to keep. Update [native Lemonade's allowed origins](linux-server.md#3-keep-the-listener-local-and-allow-the-proxy-origin) before using the new addresses.
+
+## Behind an HTTPS reverse proxy
+
+Use an independent listening port when a proxy exposes a different public port, such as HTTPS 443 → LemonGate HTTPS 8443. Follow the [reverse-proxy setup](reverse-proxy.md).

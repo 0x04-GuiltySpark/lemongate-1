@@ -90,12 +90,12 @@ func Caddyfile(state string, c Config, signing string) (string, error) {
  }
 }
 `
-	siteTemplate := `%s {
- %s
- handle_errors {
+	errorHandler := ` handle_errors {
   header Content-Type application/json
   respond "{\"error\":\"request denied\"}" {err.status_code}
  }
+`
+	siteTemplate := `%s
  route {
   @wrong_authority expression !{http.request.hostport}.matches(%s)
   respond @wrong_authority "Unknown authority" 421
@@ -181,9 +181,11 @@ func Caddyfile(state string, c Config, signing string) (string, error) {
    reverse_proxy %s
   }
  }
-}
+%s
 `
-	var policies, sites strings.Builder
+	var policies, sites, proxied strings.Builder
+	var addresses []string
+	seenAddresses := make(map[string]bool)
 	upstream := "unix/" + socket
 	// Sites sharing a port share the same listeners. A wildcard listener is
 	// needed only when at least one explicitly configured origin is non-local.
@@ -191,6 +193,9 @@ func Caddyfile(state string, c Config, signing string) (string, error) {
 	for _, value := range c.Origins() {
 		u, _ := url.Parse(value)
 		port := u.Port()
+		if c.ListenPort != 0 {
+			port = strconv.Itoa(c.ListenPort)
+		}
 		if port == "" {
 			port = "443"
 		}
@@ -252,7 +257,26 @@ func Caddyfile(state string, c Config, signing string) (string, error) {
 			authority += "(:443)?"
 		}
 		authority = "(?i)^" + authority + "$"
-		fmt.Fprintf(&sites, siteTemplate, address, tls, q(authority), q(value), q(value), q(upstream), q(upstream), q(upstream), api, q(upstream), browser, q(upstream))
+		prefix := fmt.Sprintf("%s {\n %s\n%s", address, tls, errorHandler)
+		routes := siteTemplate
+		target := &sites
+		if c.ListenPort != 0 {
+			// HTTP authority selects the public origin; the TLS listener stays on
+			// the configured backend port, including when public ports differ.
+			address = "https://" + net.JoinHostPort(u.Hostname(), strconv.Itoa(c.ListenPort))
+			if !seenAddresses[address] {
+				addresses = append(addresses, address)
+				seenAddresses[address] = true
+			}
+			prefix = fmt.Sprintf("@public_%d expression {http.request.hostport}.matches(%s)\n handle @public_%d {", i, q(authority), i)
+			// Caddy matcher names are scoped to their site block.
+			routes = strings.ReplaceAll(routes, "@", fmt.Sprintf("@origin_%d_", i))
+			target = &proxied
+		}
+		fmt.Fprintf(target, routes, prefix, q(authority), q(value), q(value), q(upstream), q(upstream), q(upstream), api, q(upstream), browser, q(upstream), "}")
+	}
+	if c.ListenPort != 0 {
+		fmt.Fprintf(&sites, "%s {\n tls internal%s\n%s route {\n%s respond \"Unknown authority\" 421\n }\n}\n", strings.Join(addresses, ", "), bindFor(strconv.Itoa(c.ListenPort)), errorHandler, proxied.String())
 	}
 	if c.TLS == "internal" {
 		var ports []string
