@@ -277,3 +277,55 @@ func TestAliasSitesRetainOwnLoginAndOriginBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestSeparateHTTPSListenerRetainsPublicOriginBoundaries(t *testing.T) {
+	c := testConfig(t)
+	c.Origin = "https://gateway.example.test"
+	c.Aliases = []string{"https://gateway.example.test:8443", "https://127.0.0.1:8443"}
+	c.ListenPort = 9443
+	text, err := Caddyfile("/state", c, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "%!") {
+		t.Fatal("invalid template arguments")
+	}
+	if strings.Count(text, "https://gateway.example.test:9443") != 1 || !strings.Contains(text, "https://127.0.0.1:9443") {
+		t.Fatal("origins were not grouped on the backend listener")
+	}
+	for _, value := range c.Origins() {
+		if !strings.Contains(text, "set auth url "+q(value+"/auth/")) || !strings.Contains(text, "request_header X-Lemongate-Origin "+q(value)) || !strings.Contains(text, "not header Origin "+q(value)) {
+			t.Fatalf("lost public boundary %s", value)
+		}
+	}
+	if strings.Count(text, "respond \"Unknown host\" 421") != 1 {
+		t.Fatal("unexpected listener opened")
+	}
+	binary := os.Getenv("LEMONGATE_AUTHCRUNCH_TEST")
+	if binary != "" {
+		path := filepath.Join(t.TempDir(), "Caddyfile")
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(binary, "adapt", "--config", path, "--adapter", "caddyfile").CombinedOutput(); err != nil {
+			t.Fatalf("native adapter rejected grouped origins: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestListenPortValidation(t *testing.T) {
+	c := testConfig(t)
+	for _, port := range []int{-1, 65536} {
+		c.ListenPort = port
+		if c.Validate() == nil {
+			t.Fatalf("accepted listen port %d", port)
+		}
+	}
+	c.ListenPort = 8443
+	for _, mode := range []string{"acme", "external"} {
+		c.TLS = mode
+		if c.Validate() == nil {
+			t.Fatalf("accepted listener override for %s", mode)
+		}
+	}
+}

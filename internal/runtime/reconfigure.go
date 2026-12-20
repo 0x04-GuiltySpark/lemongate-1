@@ -9,9 +9,9 @@ import (
 	"syscall"
 )
 
-// ConfigureOrigins changes only public origins while preserving identity and PKI.
+// ConfigureOrigins changes public origins and their optional listener while preserving identity and PKI.
 // The runtime lock prevents replacing configuration while a process still serves it.
-func ConfigureOrigins(state, primary string, aliases []string, replaceAliases bool) error {
+func ConfigureOrigins(state, primary string, aliases []string, replaceAliases bool, listenPort *int) error {
 	lock, err := os.OpenFile(filepath.Join(state, ".run.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return fmt.Errorf("open state lock: %w", err)
@@ -24,6 +24,9 @@ func ConfigureOrigins(state, primary string, aliases []string, replaceAliases bo
 	c, err := Load(state)
 	if err != nil {
 		return err
+	}
+	if listenPort != nil {
+		c.ListenPort = *listenPort
 	}
 	if primary != "" {
 		c.Origin = primary

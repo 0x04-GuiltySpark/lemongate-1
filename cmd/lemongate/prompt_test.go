@@ -183,3 +183,16 @@ func TestSetupPortAndAliasFlagsPreserveDefaults(t *testing.T) {
 		t.Fatal("renamed existing browser account")
 	}
 }
+
+func TestInteractiveSetupRetainsExplicitListenPort(t *testing.T) {
+	existing := initialSetupConfig()
+	existing.ListenPort = 8443
+	merged, err := mergeSetupConfig(existing, app.Config{ListenPort: 9443}, true, 8443, map[string]bool{"listen-port": true}, false)
+	if err != nil || merged.ListenPort != 9443 || merged.Origin != existing.Origin {
+		t.Fatalf("listener option lost: %+v %v", merged, err)
+	}
+	merged, err = mergeSetupConfig(merged, app.Config{}, true, 8443, map[string]bool{}, false)
+	if err != nil || merged.ListenPort != 9443 {
+		t.Fatal("ordinary reconfiguration cleared the listener", err)
+	}
+}

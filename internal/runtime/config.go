@@ -22,6 +22,7 @@ import (
 
 type Config struct {
 	Origin       string      `json:"origin"`
+	ListenPort   int         `json:"listen_port,omitempty"`
 	Aliases      []string    `json:"aliases,omitempty"`
 	Upstream     string      `json:"upstream"`
 	AdminKeyFile string      `json:"admin_key_file"`
@@ -42,6 +43,12 @@ type Federation struct {
 }
 
 func (c Config) Validate() error {
+	if c.ListenPort < 0 || c.ListenPort > 65535 {
+		return errors.New("listen_port must be 0 or a port from 1 to 65535")
+	}
+	if c.ListenPort != 0 && c.TLS != "internal" {
+		return errors.New("listen_port requires internal HTTPS")
+	}
 	if len(c.Aliases) > 16 {
 		return errors.New("at most 16 origin aliases are supported")
 	}

@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 from integration_aliases import check_aliases
+from integration_reverse_proxy import check_reverse_proxy
 from integration_setup import check_setup
 
 
@@ -440,6 +441,7 @@ def main():
                 secret.encode() not in contents for secret in (admin, regular, password)
             ), "secret appeared in runtime logs"
 
+    check_reverse_proxy(binaries)
     check_aliases(binaries)
     check_setup(binaries)
 

@@ -395,15 +395,18 @@ initialise_state() {
 }
 
 read_origins() {
+    listen_port=0
     if [[ $method == podman ]]; then
         if "$existing"; then
             # Read saved origins without starting the stopped container.
             origins=$(jq -er '[.origin] + (.aliases // []) | join(",")' "$work/gateway-config.json")
+            listen_port=$(jq -r '.listen_port // 0' "$work/gateway-config.json")
         else
             origins=$(gateway_podman run --rm --network host -v lemongate-state:/state "$image" origins)
         fi
     else
         origins=$(as_account lemongate "$gateway_home" "$release_path/bin/lemongate" origins --state "$base/state")
+        listen_port=$(jq -r '.listen_port // 0' "$base/state/config.json")
     fi
     [[ -n $origins && $origins != *$'\n'* ]] || fail 'No valid saved HTTPS origins.'
 }
@@ -569,7 +572,7 @@ EOF
         elif as_account lemongate "$gateway_home" "$bundle_link/bin/lemongate" export-ca --state "$base/state" >"$work/root.crt" 2>"$work/readiness-error"; then ready=true; fi
         failure='Public CA export failed.'
         if "$ready"; then
-            local first authority connect host destination=127.0.0.1
+            local first authority connect host destination_port destination=127.0.0.1
             first=${origins%%,*}
             authority=${first#https://}
             # Loopback connect preserves the configured URL authority and certificate name.
@@ -583,8 +586,10 @@ EOF
                 host=$authority
                 connect=443
             fi
+            destination_port=$connect
+            if [[ ${listen_port:-0} != 0 ]]; then destination_port=$listen_port; fi
             if [[ $host == '[::1]' ]]; then destination='[::1]'; fi
-            if curl --noproxy '*' --fail --silent --show-error --cacert "$work/root.crt" --connect-to "$host:$connect:$destination:$connect" \
+            if curl --noproxy '*' --fail --silent --show-error --cacert "$work/root.crt" --connect-to "$host:$connect:$destination:$destination_port" \
                 --connect-timeout 2 --max-time 5 "$first/ping/" >"$work/ping.json" 2>"$work/readiness-error"; then
                 if jq -e '.status == "ok"' "$work/ping.json" >/dev/null 2>"$work/readiness-error"; then return; fi
                 failure='HTTPS responded but /ping/ did not return the expected JSON.'
